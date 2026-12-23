@@ -81,6 +81,10 @@ public class SystemConfig : CharacterConfiguration
     public Vector4 CoordinateTextColor = KnownColor.White.Vector();
     public bool ZoomLocked = false;
     public bool ShowPlayers = true;
+    public bool HighlightFriends = true;
+    public bool HighlightFcMembers = true;
+    public Vector4 FriendHighlightColor = new(0.957f, 0.533f, 0.051f, 1.0f);
+    public Vector4 FcMemberHighlightColor = KnownColor.MediumOrchid.Vector();
     public bool SetFlagOnFateClick = false;
     public bool ShowPlayerIcon = true;
     public float PlayerIconScale = 1.0f;

@@ -39,6 +39,7 @@ public static class System {
     public static GatheringPointIconCache GatheringPointIconCache { get; set; } = new();
     public static TripleTriadCache TripleTriadCache { get; set; } = new();
     public static AetheryteAethernetCache AetheryteAethernetCache { get; set; } = new();
+    public static IconVisibleRadiusCache IconVisibleRadiusCache { get; set; } = new();
 
     public static IFontHandle LargeAxisFontHandle { get; set; }
 }

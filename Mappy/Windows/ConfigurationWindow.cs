@@ -84,6 +84,13 @@ public class MapFunctionsTab : ITabItem
             configChanged |= ImGui.Checkbox("Show Misc Tooltips", ref System.SystemConfig.ShowMiscTooltips);
             configChanged |= ImGui.Checkbox("Lock Map on Center", ref System.SystemConfig.LockCenterOnMap);
             configChanged |= ImGui.Checkbox("Show Other Players", ref System.SystemConfig.ShowPlayers);
+            using (ImRaii.Disabled(!System.SystemConfig.ShowPlayers))
+            using (ImRaii.PushIndent()) {
+                configChanged |= ImGui.Checkbox("Highlight Friends", ref System.SystemConfig.HighlightFriends);
+                configChanged |= ImGuiTweaks.ColorEditWithDefault("Friend Color", ref System.SystemConfig.FriendHighlightColor, new Vector4(0.957f, 0.533f, 0.051f, 1.0f));
+                configChanged |= ImGui.Checkbox("Highlight Free Company Members", ref System.SystemConfig.HighlightFcMembers);
+                configChanged |= ImGuiTweaks.ColorEditWithDefault("Free Company Color", ref System.SystemConfig.FcMemberHighlightColor, KnownColor.MediumOrchid.Vector());
+            }
             configChanged |= ImGui.Checkbox("Disable Map Focus on Appear", ref System.SystemConfig.NoFocusOnAppear);
             configChanged |= ImGui.Checkbox("Suppress the native map's open/close sound effect.",
                 ref System.SystemConfig.SuppressNativeMapOpenSound);

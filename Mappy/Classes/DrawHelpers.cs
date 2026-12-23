@@ -30,6 +30,7 @@ public class MarkerInfo
     public Action? OnRightClicked { get; set; }
     public Action? OnLeftClicked { get; set; }
     public bool IsDynamicMarker { get; init; }
+    public Vector4? HighlightColor { get; init; }
 }
 
 public static class DrawHelpers
@@ -150,6 +151,10 @@ public static class DrawHelpers
 
         ImGui.Image(texture.Handle, iconSize, Vector2.Zero, Vector2.One, System.IconConfig.IconSettingMap[markerInfo.IconId].Color);
 
+        if (markerInfo.HighlightColor is { } highlightColor) {
+            DrawHighlight(cursorScreenPos, iconSize, markerInfo.IconId, highlightColor);
+        }
+
         if (DebugMode) {
             foreach (var x in Enumerable.Range(-1, 3)) {
                 foreach (var y in Enumerable.Range(-1, 3)) {
@@ -159,6 +164,16 @@ public static class DrawHelpers
 
             ImGui.GetWindowDrawList().AddRect(cursorScreenPos, cursorScreenPos + iconSize, ImGui.GetColorU32(KnownColor.Red.Vector()), 3.0f);
         }
+    }
+
+    private static void DrawHighlight(Vector2 iconScreenPos, Vector2 iconSize, uint iconId, Vector4 color)
+    {
+        var center = iconScreenPos + iconSize / 2.0f;
+        var radius = MathF.Min(iconSize.X, iconSize.Y) / 2.0f * System.IconVisibleRadiusCache.GetValue(iconId);
+        var borderColor = color with { X = color.X * 0.6f, Y = color.Y * 0.6f, Z = color.Z * 0.6f };
+
+        ImGui.GetWindowDrawList().AddCircleFilled(center, radius, ImGui.GetColorU32(color));
+        ImGui.GetWindowDrawList().AddCircle(center, radius, ImGui.GetColorU32(borderColor), 0, MathF.Max(1.0f, radius * 0.2f));
     }
 
     public static void DrawText(MarkerInfo markerInfo, SeString text) => DrawText(markerInfo, text.ToString());
@@ -227,7 +242,13 @@ public static class DrawHelpers
             if (markerInfo.PrimaryText?.Invoke() is { Length: > 0 } primaryText) {
                 using var tooltip = ImRaii.Tooltip();
 
-                ImGui.Image(Service.TextureProvider.GetFromGameIcon(markerInfo.IconId).GetWrapOrEmpty().Handle, ImGuiHelpers.ScaledVector2(32.0f, 32.0f));
+                var tooltipIconPos = ImGui.GetCursorScreenPos();
+                var tooltipIconSize = ImGuiHelpers.ScaledVector2(32.0f, 32.0f);
+                ImGui.Image(Service.TextureProvider.GetFromGameIcon(markerInfo.IconId).GetWrapOrEmpty().Handle, tooltipIconSize);
+
+                if (markerInfo.HighlightColor is { } highlightColor) {
+                    DrawHighlight(tooltipIconPos, tooltipIconSize, markerInfo.IconId, highlightColor);
+                }
 
                 ImGui.SameLine();
                 ImGui.SetCursorPosY(ImGui.GetCursorPosY() + 7.5f * ImGuiHelpers.GlobalScale);
