@@ -1,8 +1,10 @@
-﻿using System.Linq;
+﻿using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
+using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Game.Event;
 using FFXIVClientStructs.FFXIV.Client.Game.Group;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
@@ -30,13 +32,20 @@ public partial class MapRenderer
             }
         }
 
+        var localCompanyTag = player.CompanyTag.TextValue;
+        var localHomeWorld = player.HomeWorld.RowId;
+
         foreach (var obj in Service.ObjectTable.Reverse()) {
             if (!obj.IsTargetable) continue;
             if (GroupManager.Instance()->MainGroup.IsEntityIdInParty(obj.EntityId)) continue;
             if (GroupManager.Instance()->MainGroup.IsEntityIdInAlliance(obj.EntityId)) continue;
             if (Vector3.Distance(obj.Position, player.Position) >= 150.0f) continue;
 
-            DrawHelpers.DrawMapMarker(new MarkerInfo
+            var relation = obj is IPlayerCharacter pc && pc.Address != player.Address && System.SystemConfig.ShowPlayers
+                ? GetPlayerRelation(pc, localCompanyTag, localHomeWorld)
+                : PlayerRelation.None;
+
+            var marker = new MarkerInfo
             {
                 Position = (obj.GetMapPosition() -
                             DrawHelpers.GetMapOffsetVector() +
@@ -57,9 +66,54 @@ public partial class MapRenderer
                     ObjectKind.EventObj when IsAetherCurrent(obj) => 60653,
                     _ => 0
                 },
-                PrimaryText = () => GetTooltipForGameObject(obj),
-            });
+                PrimaryText = () => relation switch
+                {
+                    PlayerRelation.Friend => $"{GetTooltipForGameObject(obj)} (Friend)",
+                    PlayerRelation.FcMember => $"{GetTooltipForGameObject(obj)} (FC)",
+                    _ => GetTooltipForGameObject(obj),
+                },
+                HighlightColor = relation switch
+                {
+                    PlayerRelation.Friend => System.SystemConfig.FriendHighlightColor,
+                    PlayerRelation.FcMember => System.SystemConfig.FcMemberHighlightColor,
+                    _ => null,
+                },
+            };
+
+            if (relation is PlayerRelation.None) {
+                DrawHelpers.DrawMapMarker(marker);
+            }
+            else {
+                highlightedMarkers.Add(marker);
+            }
         }
+
+        foreach (var marker in highlightedMarkers) {
+            DrawHelpers.DrawMapMarker(marker);
+        }
+
+        highlightedMarkers.Clear();
+    }
+
+    private readonly List<MarkerInfo> highlightedMarkers = [];
+
+    private enum PlayerRelation
+    {
+        None,
+        Friend,
+        FcMember,
+    }
+
+    private static unsafe PlayerRelation GetPlayerRelation(IPlayerCharacter pc, string localCompanyTag, uint localHomeWorld)
+    {
+        if (System.SystemConfig.HighlightFriends && ((Character*)pc.Address)->IsFriend) return PlayerRelation.Friend;
+
+        if (System.SystemConfig.HighlightFcMembers &&
+            localCompanyTag.Length > 0 &&
+            pc.HomeWorld.RowId == localHomeWorld &&
+            pc.CompanyTag.TextValue == localCompanyTag) return PlayerRelation.FcMember;
+
+        return PlayerRelation.None;
     }
 
     private void DrawRadar(IPlayerCharacter gameObjectCenter)
