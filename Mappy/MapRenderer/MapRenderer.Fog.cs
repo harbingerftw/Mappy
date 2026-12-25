@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -26,17 +27,19 @@ public unsafe partial class MapRenderer
     [Signature("E8 ?? ?? ?? ?? 48 8B 4B 30 FF 15 ?? ?? ?? ??", DetourName = nameof(OnImmediateContextProcessCommands))]
     private readonly Hook<ImmediateContextProcessCommands>? immediateContextProcessCommandsHook = null;
 
-    private bool requestUpdatedMaskingTexture;
-    private byte[]? maskingTextureBytes;
+    private volatile bool requestUpdatedMaskingTexture;
 
     private IDalamudTextureWrap? fogTexture;
     private int lastKnownDiscoveryFlags;
-    private string lastKnownFogMapPath = string.Empty;
-    private int fogGeneration;
-    private int maskingTextureRetries;
+    private string requestedFogMapPath = string.Empty;
+    private volatile int fogGeneration;
     private readonly Stopwatch textureLoadStopwatch = new();
 
-    private const int MaxMaskingTextureRetries = 25;
+    // Guards the fog request state and fogTexture, which are shared by the draw, render and worker threads.
+    private readonly Lock fogLock = new();
+    private int fogFailures;
+
+    private const int MaxFogFailures = 5;
 
     private static int CurrentDiscoveryFlags => AtkStage.Instance()->GetNumberArrayData(NumberArrayType.AreaMap2)->IntArray[2];
 
@@ -55,49 +58,111 @@ public unsafe partial class MapRenderer
         HookSafety.ExecuteSafe(() =>
         {
             // Delay by a certain number of frames because the game hasn't loaded the new texture yet.
-            if (requestUpdatedMaskingTexture && textureLoadStopwatch is { IsRunning: true, ElapsedMilliseconds: > 200 }) {
-                maskingTextureBytes = GetPrebakedTextureBytes();
-
-                if (maskingTextureBytes is null && maskingTextureRetries++ < MaxMaskingTextureRetries) {
-                    // AreaMap isn't ready yet (common right after a zone change / duty), try again shortly.
-                    textureLoadStopwatch.Restart();
-                }
-                else {
-                    requestUpdatedMaskingTexture = false;
-                    textureLoadStopwatch.Stop();
-
-                    var generation = fogGeneration;
-                    var bgPath = AgentMap.Instance()->SelectedMapBgPath.ToString();
-                    var maskBytes = maskingTextureBytes;
-                    Task.Run(() => LoadFogTexture(generation, bgPath, maskBytes));
-                }
+            if (requestUpdatedMaskingTexture && textureLoadStopwatch.ElapsedMilliseconds > 200) {
+                ReadMaskingTexture();
             }
 
             immediateContextProcessCommandsHook!.Original(commands, bufferGroup, a3);
         }, Service.Log, "Exception during OnImmediateContextProcessCommands");
 
+    private void ReadMaskingTexture()
+    {
+        int generation;
+        string bgPath;
+
+        // Claim the request before the slow texture read, so a request made in the meantime isn't lost.
+        lock (fogLock) {
+            requestUpdatedMaskingTexture = false;
+            generation = fogGeneration;
+            bgPath = requestedFogMapPath;
+        }
+
+        try {
+            var maskingTextureBytes = GetPrebakedTextureBytes();
+
+            if (maskingTextureBytes is null) {
+                // AreaMap isn't ready yet (common right after a zone change / duty), try again shortly.
+                RetryFogUpdate(generation);
+                return;
+            }
+
+            Task.Run(() => BuildFogTexture(generation, bgPath, maskingTextureBytes));
+        }
+        catch (Exception exception) {
+            OnFogUpdateFailed(generation, exception);
+        }
+    }
+
+    private void RetryFogUpdate(int generation)
+    {
+        lock (fogLock) {
+            if (generation != fogGeneration) return;
+
+            textureLoadStopwatch.Restart();
+            requestUpdatedMaskingTexture = true;
+        }
+    }
+
+    private void OnFogUpdateFailed(int generation, Exception exception)
+    {
+        Service.Log.Error(exception, "Failed to update fog of war texture");
+
+        lock (fogLock) {
+            if (generation != fogGeneration || ++fogFailures >= MaxFogFailures) return;
+
+            RetryFogUpdate(generation);
+        }
+    }
+
+    private void InvalidateFog()
+    {
+        lock (fogLock) {
+            fogTexture = null;
+            fogGeneration++;
+            requestUpdatedMaskingTexture = false;
+        }
+
+        // Fog is never drawn for -1, so the next time it is drawn the flags differ and it gets rebuilt.
+        lastKnownDiscoveryFlags = -1;
+    }
+
+    private bool TryApplyFogTexture(int generation, byte[] fogBytes)
+    {
+        var texture = Service.TextureProvider.CreateFromRaw(RawImageSpecification.Rgba32(2048, 2048), fogBytes);
+
+        lock (fogLock) {
+            if (generation == fogGeneration) {
+                fogTexture = texture;
+                return true;
+            }
+        }
+
+        // A newer request (map or discovery change) superseded this one; don't show a stale fog.
+        texture.Dispose();
+        return false;
+    }
+
     private void DrawFogOfWar()
     {
         if (!System.SystemConfig.ShowFogOfWar) return;
+        if (AgentMap.Instance()->SelectedMapBgPath.Length is 0) return;
         if (CurrentDiscoveryFlags == AgentMap.Instance()->SelectedMapDiscoveryFlag) return;
         if (CurrentDiscoveryFlags == -1) return;
 
-        // The fog texture is dropped whenever the displayed map changes (see DrawBackgroundTexture),
-        // so it has to be rebuilt on a map change too, not only when the discovery bits change.
-        // Otherwise returning to a map with unchanged discovery bits (after a teleport, duty, ...)
-        // leaves fogTexture null forever and the whole map is drawn fogged.
-        var currentMapPath = AgentMap.Instance()->SelectedMapBgPath.ToString();
-        var flagsChanged = lastKnownDiscoveryFlags != CurrentDiscoveryFlags || lastKnownFogMapPath != currentMapPath;
+        var flagsChanged = lastKnownDiscoveryFlags != CurrentDiscoveryFlags;
         lastKnownDiscoveryFlags = CurrentDiscoveryFlags;
-        lastKnownFogMapPath = currentMapPath;
 
         if (flagsChanged) {
             Service.Log.Debug("[Fog of War] Discovery Bits or Map Changed, updating fog texture.");
-            Interlocked.Increment(ref fogGeneration);
-            requestUpdatedMaskingTexture = true;
-            maskingTextureRetries = 0;
-            textureLoadStopwatch.Restart();
-            fogTexture = null;
+
+            lock (fogLock) {
+                fogTexture = null;
+                fogGeneration++;
+                fogFailures = 0;
+                requestedFogMapPath = AgentMap.Instance()->SelectedMapBgPath.ToString();
+                textureLoadStopwatch.Restart();
+                requestUpdatedMaskingTexture = true;
+            }
         }
 
         if (fogTexture is not null) {
@@ -112,21 +177,25 @@ public unsafe partial class MapRenderer
         }
     }
 
-    private void LoadFogTexture(int generation, string bgPath, byte[]? maskingTextureBytes)
+    private void BuildFogTexture(int generation, string bgPath, byte[] maskingTextureBytes)
+    {
+        try {
+            LoadFogTexture(generation, bgPath, maskingTextureBytes);
+        }
+        catch (Exception exception) {
+            OnFogUpdateFailed(generation, exception);
+        }
+    }
+
+    private void LoadFogTexture(int generation, string bgPath, byte[] maskingTextureBytes)
     {
         var vanillaBgPath = $"{bgPath}.tex";
         var bgFile = GetTexFile(vanillaBgPath);
 
-        if (bgFile is null) {
-            Service.Log.Warning("Failed to load map textures");
-            return;
-        }
+        if (bgFile is null) throw new FileNotFoundException("Failed to load map texture", vanillaBgPath);
 
         // Load non-transparent background texture
         var backgroundBytes = bgFile.GetRgbaImageData();
-
-        // Load alpha mapping
-        if (maskingTextureBytes is null) return;
 
         var timer = Stopwatch.StartNew();
 
@@ -160,12 +229,9 @@ public unsafe partial class MapRenderer
 
         Service.Log.Debug($"Fog of War Calculated in {timer.ElapsedMilliseconds} ms");
 
-        // A newer request (map or discovery change) superseded this one; don't show a stale fog.
-        if (generation != fogGeneration) return;
+        if (!TryApplyFogTexture(generation, backgroundBytes)) return;
 
-        fogTexture = Service.TextureProvider.CreateFromRaw(RawImageSpecification.Rgba32(2048, 2048), backgroundBytes);
-
-        Task.Run(() => CleanupFogTexture(generation, backgroundBytes));
+        CleanupFogTexture(generation, backgroundBytes);
     }
 
     private static byte[]? GetPrebakedTextureBytes()
@@ -181,6 +247,7 @@ public unsafe partial class MapRenderer
 
         var device = (ID3D11Device*)Service.PluginInterface.UiBuilder.DeviceHandle;
         var texture = (ID3D11Texture2D*)texturePointer->D3D11Texture2D;
+        if (texture is null) return null;
 
         D3D11_TEXTURE2D_DESC description;
         texture->GetDesc(&description);
@@ -267,8 +334,7 @@ public unsafe partial class MapRenderer
             blockyFogBytes[pixelIndex + 3] = newAlpha;
         }
 
-        if (generation != fogGeneration) return;
-        fogTexture = Service.TextureProvider.CreateFromRaw(RawImageSpecification.Rgba32(2048, 2048), blockyFogBytes);
+        if (!TryApplyFogTexture(generation, blockyFogBytes)) return;
 
         Service.Log.Debug($"Texture Cleanup completed in {timer.ElapsedMilliseconds} ms");
     }

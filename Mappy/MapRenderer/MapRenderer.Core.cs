@@ -75,7 +75,7 @@ public unsafe partial class MapRenderer : IDisposable
         }
         else {
             if (blendedPath != AgentMap.Instance()->SelectedMapBgPath.ToString()) {
-                fogTexture = null;
+                InvalidateFog();
                 blendedTexture?.Dispose();
                 blendedTexture = LoadTexture();
                 blendedPath = AgentMap.Instance()->SelectedMapBgPath.ToString();
