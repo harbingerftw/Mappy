@@ -38,8 +38,10 @@ public unsafe partial class MapRenderer
     // Guards the fog request state and fogTexture, which are shared by the draw, render and worker threads.
     private readonly Lock fogLock = new();
     private int fogFailures;
+    private int blankMaskReads;
 
     private const int MaxFogFailures = 5;
+    private const int MaxBlankMaskReads = 25;
 
     private static int CurrentDiscoveryFlags => AtkStage.Instance()->GetNumberArrayData(NumberArrayType.AreaMap2)->IntArray[2];
 
@@ -80,7 +82,7 @@ public unsafe partial class MapRenderer
         try {
             var maskingTextureBytes = GetPrebakedTextureBytes();
 
-            if (maskingTextureBytes is null) {
+            if (maskingTextureBytes is null || (IsBlankMask(maskingTextureBytes) && ShouldRereadBlankMask(generation))) {
                 // AreaMap isn't ready yet (common right after a zone change / duty), try again shortly.
                 RetryFogUpdate(generation);
                 return;
@@ -90,6 +92,24 @@ public unsafe partial class MapRenderer
         }
         catch (Exception exception) {
             OnFogUpdateFailed(generation, exception);
+        }
+    }
+
+    private static bool IsBlankMask(byte[] maskBytes)
+    {
+        for (var index = 0; index < maskBytes.Length; index += 4) {
+            if ((maskBytes[index] | maskBytes[index + 1] | maskBytes[index + 2]) is not 0) return false;
+        }
+
+        return true;
+    }
+
+    // Fog is only requested for partially explored maps, so a mask without any fog most likely hasn't been drawn yet.
+    // Accept it after a while, so a map that really has nothing to hide doesn't stay fully fogged.
+    private bool ShouldRereadBlankMask(int generation)
+    {
+        lock (fogLock) {
+            return generation != fogGeneration || blankMaskReads++ < MaxBlankMaskReads;
         }
     }
 
@@ -159,6 +179,7 @@ public unsafe partial class MapRenderer
                 fogTexture = null;
                 fogGeneration++;
                 fogFailures = 0;
+                blankMaskReads = 0;
                 requestedFogMapPath = AgentMap.Instance()->SelectedMapBgPath.ToString();
                 textureLoadStopwatch.Restart();
                 requestUpdatedMaskingTexture = true;
